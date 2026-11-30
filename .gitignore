@@ -1,0 +1,6 @@
+dados/
+saida/*
+!saida/resultados.md
+!saida/graficos/
+.env
+__pycache__/
