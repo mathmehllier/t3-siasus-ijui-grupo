@@ -1,0 +1,7 @@
+pandas
+matplotlib
+SQLAlchemy
+PyMySQL
+cryptography
+python-pptx
+# datasus-dbc  (opcional: descompacta .dbc sem o TabWin)
