@@ -1,6 +1,10 @@
 dados/
 saida/*
-!saida/resultados.md
-!saida/graficos/
+!saida/dbsia/
+saida/dbsia/*
+!saida/dbsia/resultados.md
+!saida/dbsia/graficos/
+handoff/
+publicar_github/
 .env
 __pycache__/

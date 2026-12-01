@@ -1,7 +1,11 @@
-"""Exploração, limpeza e análises (Pandas) da produção ambulatorial de Ijuí.
+"""Exploração, limpeza e análises (Pandas) da produção ambulatorial de Ijuí — banco dbsia.
 
-Saídas: saida/tabelas/*.csv e saida/exploracao.txt
-Opção:  --manter-duplicados   (não remove linhas idênticas)
+Segue a Estratégia A do professor (Aula 14): os dados vêm de uma VIEW que já faz as junções
+com as tabelas descritivas e filtra Ijuí. Usa a pa_ijui_analise (= pa_ijui + códigos da pars),
+criada por sql/dbsia/07_view_pa_ijui_analise.sql. Período = mês de movimento (pa_mvm), como na view.
+
+Saídas: saida/dbsia/tabelas/*.csv e saida/dbsia/exploracao.txt
+Opção:  --remover-duplicados   (por padrão mantém, como no notebook: "sem exclusão automática")
 """
 import re
 import sys
@@ -51,14 +55,20 @@ def resumir(df, por):
     return r.sort_values("pa_qtdapr", ascending=False)
 
 
-def dicionario(eng, tabela, chave="codigo", valor="nome"):
-    d = pd.read_sql(f"SELECT {chave}, {valor} FROM {tabela}", eng)
-    return dict(zip(d[chave].astype(str), d[valor]))
+def nomear(descricao, codigo):
+    """Usa a descrição da VIEW; sem cadastro, mostra o próprio código."""
+    return descricao.fillna("Código " + codigo.astype(str)).where(codigo != NI, NI)
 
 
-def nomear(serie, dic):
-    """Troca código por nome; sem cadastro, mostra o próprio código."""
-    return serie.map(dic).fillna("Código " + serie.astype(str)).where(serie != NI, NI)
+def criar_view(eng):
+    """Garante a VIEW ampliada (CREATE OR REPLACE: pode rodar sempre)."""
+    from sqlalchemy import text
+    sql = (cfg.SQL / "dbsia" / "07_view_pa_ijui_analise.sql").read_text(encoding="utf-8")
+    sql = re.sub(r"--[^\n]*", "", sql)
+    with eng.begin() as con:
+        for c in (x.strip() for x in sql.split(";")):
+            if c.upper().startswith("CREATE"):
+                con.execute(text(c))
 
 
 def explorar(eng, df):
@@ -66,8 +76,8 @@ def explorar(eng, df):
     colunas = pd.read_sql("SELECT column_name AS coluna, data_type AS tipo FROM information_schema.columns "
                           f"WHERE table_schema='{cfg.DB_NAME}' AND table_name='pars' "
                           "ORDER BY ordinal_position", eng)
-    log("Dimensões", f"Base completa (pars): {total:,} linhas x {len(colunas)} colunas\n"
-                     f"Recorte Ijuí (pa_ufmun={cfg.IJUI}): {len(df):,} linhas x {df.shape[1]} colunas")
+    log("Dimensões", f"Base completa ({cfg.DB_NAME}.pars): {total:,} linhas x {len(colunas)} colunas\n"
+                     f"VIEW pa_ijui_analise (pa_ufmun={cfg.IJUI}): {len(df):,} linhas x {df.shape[1]} colunas")
     tipos = colunas.copy()
     num = {"int", "bigint", "decimal"}
     tipos["classe"] = ["numérica" if t in num else "categórica (código textual)"
@@ -96,19 +106,19 @@ def explorar(eng, df):
     salvar(aus, "00_ausentes")
 
 
-def invalidos(df, cids, municipios):
+def invalidos(df):
     idade = pd.to_numeric(df.pa_idade, errors="coerce")
     sexo_ok = df.pa_sexo.isin(["M", "F"])
+    sem_mun = df.pa_munpcn.isna() | df.pa_munpcn.isin(["000000", "999999"])
     regras = {
         "Sexo diferente de M/F": ~sexo_ok,
         "Idade fora de 0-120 (ex.: 999)": ~idade.between(0, 120),
         "Idade 0 sem sexo (não informada)": (idade == 0) & ~sexo_ok,
         "CID não informado (vazio/0000)": df.pa_cidpri.isna() | (df.pa_cidpri == "0000"),
-        "CID inexistente na tabela cid10": (df.pa_cidpri.notna() & (df.pa_cidpri != "0000")
-                                            & ~df.pa_cidpri.isin(list(cids))) if cids else None,
-        "Município do paciente não informado": df.pa_munpcn.isna() | df.pa_munpcn.isin(["000000", "999999"]),
-        "Município inexistente na tabela": (df.pa_munpcn.notna() & ~df.pa_munpcn.isin(["000000", "999999"])
-                                            & ~df.pa_munpcn.isin(list(municipios))) if municipios else None,
+        "CID inexistente na tabela cid": df.pa_cidpri.notna() & (df.pa_cidpri != "0000") & df.Diagnostico.isna(),
+        "Procedimento sem descrição (procedimentos)": df.Procedimento.isna(),
+        "Município do paciente não informado": sem_mun,
+        "Município inexistente na tb_municip": ~sem_mun & df.MunicipioPaciente.isna(),
         "Aprovado maior que produzido (qtd)": df.pa_qtdapr > df.pa_qtdpro,
         "Quantidade ou valor negativo": (df[SOMAS] < 0).any(axis=1),
     }
@@ -153,48 +163,38 @@ def limpar(df, remover_duplicados):
 def main():
     cfg.TABELAS.mkdir(parents=True, exist_ok=True)
     eng = cfg.engine()
-    print("Lendo os atendimentos de Ijuí no MySQL...")
-    df = pd.read_sql(f"SELECT * FROM pars WHERE pa_ufmun = '{cfg.IJUI}'", eng)
+    criar_view(eng)
+    print("Lendo a VIEW pa_ijui_analise (Ijuí) no MySQL...")
+    df = pd.read_sql("SELECT * FROM pa_ijui_analise", eng)
     if df.empty:
-        sys.exit("Nenhum registro de Ijuí encontrado na tabela pars.")
+        sys.exit("A VIEW pa_ijui_analise não retornou registros.")
     df[SOMAS] = df[SOMAS].astype(float)
-
-    cids = dicionario(eng, "cid10")
-    procs = dicionario(eng, "procedimento")
-    estab = dicionario(eng, "cadgerrs")
-    munis = dicionario(eng, "municipio")
-    rl = dicionario(eng, "rl", "cod_municipio", "cod_micro")
-    micros = dicionario(eng, "micro")
+    df = df.rename(columns={"Ano": "ano", "Mes": "mes", "Bimestre": "bimestre", "Trimestre": "trimestre"})
 
     explorar(eng, df)
-    invalidos(df, cids, munis)
-    df = limpar(df, "--manter-duplicados" not in sys.argv)
+    invalidos(df)
+    df = limpar(df, "--remover-duplicados" in sys.argv)
 
-    # Período: competências (mês de realização) correspondentes aos arquivos carregados
-    arquivos = pd.read_sql("SELECT DISTINCT arquivo FROM pars", eng).arquivo
-    # o RS pode vir dividido em partes (PARS2606a, PARS2606b)
-    meses = sorted({"20" + m.group(1) for a in arquivos if (m := re.match(r"(?i)pars(\d{4})", str(a)))})
-    if not df.pa_cmp.isin(meses).any():
-        meses = sorted(df.pa_cmp.dropna().unique())
-    fora = df[~df.pa_cmp.isin(meses)]
-    df = df[df.pa_cmp.isin(meses)].copy()
-    log("Período analisado", f"Competências: {', '.join(meses)}\nRegistros de competências fora do período "
-        f"(apresentação atrasada), excluídos: {len(fora):,} (R$ {fora.pa_valapr.sum():,.2f} aprovados)")
-    dim = pd.read_sql("SELECT * FROM dimtempo", eng)
-    df = df.merge(dim.rename(columns={"competencia": "pa_cmp"}), on="pa_cmp", how="left")
+    # Período: mês de movimento (pa_mvm), o mesmo da DIMTEMPO na VIEW do professor.
+    # Registros com competência (pa_cmp) anterior são apresentações atrasadas: ficam no mês em que entraram.
+    meses = sorted(df.pa_mvm.dropna().unique())
+    atrasados = df[df.pa_cmp != df.pa_mvm]
+    log("Período analisado", f"Meses de movimento (pa_mvm): {', '.join(meses)}\n"
+        f"Registros com competência anterior ao movimento (apresentação atrasada), mantidos: "
+        f"{len(atrasados):,} ({atrasados.pa_qtdapr.sum():,.0f} aprovados; R$ {atrasados.pa_valapr.sum():,.2f})")
 
-    df["estabelecimento"] = nomear(df.pa_coduni, estab)
-    df["procedimento"] = nomear(df.pa_proc_id, procs)
+    df["estabelecimento"] = nomear(df.Estabelecimento, df.pa_coduni)
+    df["procedimento"] = nomear(df.Procedimento, df.pa_proc_id)
 
     # 1. Volume e perfil
     janelas = []
     for nome, k in (("Último mês", 1), ("Último bimestre", 2), ("Último trimestre", 3)):
         sel = meses[-k:]
-        s = df[df.pa_cmp.isin(sel)][SOMAS].sum()
-        janelas.append({"janela": nome, "competencias": f"{sel[0]} a {sel[-1]}", "meses_disponiveis": len(sel),
+        s = df[df.pa_mvm.isin(sel)][SOMAS].sum()
+        janelas.append({"janela": nome, "meses_mvm": f"{sel[0]} a {sel[-1]}", "meses_disponiveis": len(sel),
                         "meses_pedidos": k, **s.to_dict()})
     log("1. Volume por janela", salvar(pd.DataFrame(janelas), "1_janelas").to_string(index=False))
-    mensal = resumir(df, ["pa_cmp"]).sort_values("pa_cmp")
+    mensal = resumir(df, ["pa_mvm"]).sort_values("pa_mvm")
     mensal["variacao_perc"] = (mensal.pa_qtdapr.pct_change() * 100).round(2)
     mensal["gasto_medio"] = (mensal.pa_valapr / mensal.pa_qtdapr.replace(0, np.nan)).round(2)
     log("1. Evolução mensal", salvar(mensal, "1_evolucao_mensal").to_string(index=False))
@@ -210,7 +210,7 @@ def main():
     # 3. Perfil demográfico e epidemiológico
     salvar(resumir(df, ["sexo"]), "3_sexo")
     salvar(resumir(df, ["faixa_etaria", "sexo"]), "3_faixa_sexo")
-    com_cid = df[df.cid != NI].assign(diagnostico=lambda d: nomear(d.cid, cids))
+    com_cid = df[df.cid != NI].assign(diagnostico=lambda d: nomear(d.Diagnostico, d.cid))
     salvar(resumir(com_cid, ["cid", "diagnostico"]).head(20), "3_top_cid")
     salvar(pd.DataFrame({"registros_total": [len(df)], "registros_com_cid": [len(com_cid)],
                          "registros_com_sexo": [int((df.sexo != NI).sum())],
@@ -225,11 +225,10 @@ def main():
     df["origem"] = np.select([df.munpac == NI, df.munpac == cfg.IJUI], [NI, "Ijuí"], default="Outros municípios")
     o = salvar(resumir(df, ["origem"]), "4_origem")
     log("4. Origem dos pacientes", o.to_string(index=False))
-    conhecidos = df[df.munpac != NI].assign(municipio=lambda d: nomear(d.munpac, munis))
+    conhecidos = df[df.munpac != NI].assign(municipio=lambda d: nomear(d.MunicipioPaciente, d.munpac))
     salvar(resumir(conhecidos, ["munpac", "municipio"]), "4_municipios")
-    if rl:
-        reg = conhecidos.assign(microrregiao=conhecidos.munpac.map(rl).astype(str).map(micros).fillna(NI))
-        salvar(resumir(reg, ["microrregiao"]), "4_microrregioes")
+    reg = conhecidos.assign(microrregiao=conhecidos.MicrorregiaoPaciente.fillna(NI))
+    salvar(resumir(reg, ["microrregiao"]), "4_microrregioes")
 
     # 5. Financeiro
     t = df[SOMAS].sum()
@@ -249,7 +248,7 @@ def main():
         if len(onco) else "Sem quimio/radioterapia no recorte")
     if onco.empty:
         salvar(resumir(onco, ["modalidade"]), "6_oncologia")
-    salvar(resumir(onco, ["pa_cmp", "modalidade"]).sort_values("pa_cmp"), "6_oncologia_mensal")
+    salvar(resumir(onco, ["pa_mvm", "modalidade"]).sort_values("pa_mvm"), "6_oncologia_mensal")
 
     # Categorias exclusivas, nesta ordem de prioridade (evita contar duas vezes)
     mental = df.assign(tipo=np.select(
@@ -257,12 +256,12 @@ def main():
         ["Médico psiquiatra", "Psicólogo", "Atenção psicossocial (CAPS)", "Outros com CID F"], default=""))
     mental = mental[mental.tipo != ""]
     salvar(resumir(mental, ["tipo"]), "6_saude_mental")
-    salvar(resumir(mental, ["pa_cmp", "tipo"]).sort_values("pa_cmp"), "6_saude_mental_mensal")
+    salvar(resumir(mental, ["pa_mvm", "tipo"]).sort_values("pa_mvm"), "6_saude_mental_mensal")
 
     ubs = df[df.pa_tpups.str.zfill(2).isin(["01", "02"])]
     salvar(resumir(ubs, ["pa_coduni", "estabelecimento"]), "6_ubs")
     salvar(resumir(ubs, ["categoria"]), "6_ubs_categorias")
-    salvar(resumir(ubs, ["pa_cmp"]).sort_values("pa_cmp"), "6_ubs_mensal")
+    salvar(resumir(ubs, ["pa_mvm"]).sort_values("pa_mvm"), "6_ubs_mensal")
     cr = df[df.grupo_cid.str.startswith(("Hipertensão", "Diabetes"))]
     cr = cr.assign(local=np.where(cr.pa_coduni.isin(ubs.pa_coduni.unique()), "UBS/posto", "Outros serviços"))
     salvar(resumir(cr, ["grupo_cid", "local"]), "6_cronicos")

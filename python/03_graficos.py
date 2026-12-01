@@ -20,7 +20,7 @@ def ler(nome):
     caminho = cfg.TABELAS / f"{nome}.csv"
     if not caminho.exists():
         return pd.DataFrame()
-    codigos = {c: str for c in ("pa_cmp", "pa_proc_id", "pa_coduni", "munpac", "cid")}
+    codigos = {c: str for c in ("pa_mvm", "pa_proc_id", "pa_coduni", "munpac", "cid")}
     return pd.read_csv(caminho, dtype=codigos, encoding="utf-8-sig")
 
 
@@ -94,7 +94,7 @@ def linha(df, valor, nome, titulo, texto, eixo):
         return
 
     def desenhar(ax):
-        ax.plot([mes(c) for c in df.pa_cmp], df[valor], marker="o", color=AZUL, linewidth=2)
+        ax.plot([mes(c) for c in df.pa_mvm], df[valor], marker="o", color=AZUL, linewidth=2)
         ax.set_ylabel(eixo)
         ax.set_ylim(bottom=0, top=df[valor].max() * 1.15 or 1)
         plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
@@ -107,13 +107,13 @@ def main():
     m = ler("1_evolucao_mensal")
     j = ler("1_janelas")
     pico, vale = m.loc[m.pa_qtdapr.idxmax()], m.loc[m.pa_qtdapr.idxmin()]
-    partes = [f"{r.janela} ({mes(r.competencias[:6])} a {mes(r.competencias[-6:])}): "
+    partes = [f"{r.janela} ({mes(r.meses_mvm[:6])} a {mes(r.meses_mvm[-6:])}): "
               f"{br(r.pa_qtdapr)} procedimentos aprovados." +
               (" Há menos meses carregados que o pedido." if r.meses_disponiveis < r.meses_pedidos else "")
               for r in j.itertuples()]
     linha(m, "pa_qtdapr", "01_evolucao", "Evolução mensal dos procedimentos aprovados em Ijuí",
-          partes + [f"Pico em {mes(pico.pa_cmp)} ({br(pico.pa_qtdapr)}) e menor volume em "
-                    f"{mes(vale.pa_cmp)} ({br(vale.pa_qtdapr)})."], "Quantidade aprovada")
+          partes + [f"Pico em {mes(pico.pa_mvm)} ({br(pico.pa_qtdapr)}) e menor volume em "
+                    f"{mes(vale.pa_mvm)} ({br(vale.pa_qtdapr)})."], "Quantidade aprovada")
 
     c = ler("1_categorias")
     total = c.pa_qtdapr.sum()
@@ -154,7 +154,7 @@ def main():
 
     cid = ler("3_top_cid")
     if len(cid):
-        cid["rotulo"] = cid.cid + " " + cid.diagnostico
+        cid["rotulo"] = cid.diagnostico.str.replace(r"\s+", " ", regex=True)  # cd_descr já traz o código
         barras(cid, "rotulo", "pa_qtdapr", "07_cid", "Principais diagnósticos (CID-10) informados",
                [f"Mais frequente: {cid.rotulo.iloc[0]}.",
                 f"Apenas {pct(cob.registros_com_cid, cob.registros_total)} dos registros têm CID: "
@@ -177,14 +177,14 @@ def main():
                [f"{r.municipio}: {br(r.pa_qtdapr)} procedimentos." for r in ext.head(3).itertuples()])
 
     f = ler("5_financeiro").iloc[0]
-    comparar(m.assign(rotulo=m.pa_cmp.map(mes)).tail(8), "rotulo", "pa_valpro", "pa_valapr", "11_financeiro",
+    comparar(m.assign(rotulo=m.pa_mvm.map(mes)).tail(8), "rotulo", "pa_valpro", "pa_valapr", "11_financeiro",
              "Valores produzidos x aprovados por mês",
              [f"Produzido: {reais(f.valor_produzido)}. Aprovado: {reais(f.valor_aprovado)}.",
               f"Diferença: {reais(f.diferenca)} ({pct(f.diferenca, f.valor_produzido)} do produzido)."], "R$")
     linha(m, "gasto_medio", "12_gasto_medio", "Gasto médio por procedimento aprovado",
           [f"Média do período: {reais(f.gasto_medio)}.",
-           f"De {reais(m.gasto_medio.iloc[0])} ({mes(m.pa_cmp.iloc[0])}) para "
-           f"{reais(m.gasto_medio.iloc[-1])} ({mes(m.pa_cmp.iloc[-1])})."], "R$")
+           f"De {reais(m.gasto_medio.iloc[0])} ({mes(m.pa_mvm.iloc[0])}) para "
+           f"{reais(m.gasto_medio.iloc[-1])} ({mes(m.pa_mvm.iloc[-1])})."], "R$")
 
     on = ler("6_oncologia")
     if len(on):
@@ -237,13 +237,14 @@ def slides():
     m = ler("1_evolucao_mensal")
     lim = ler("00_limpeza").iloc[0]
     inv = ler("00_invalidos")
-    periodo = f"{mes(m.pa_cmp.iloc[0])} a {mes(m.pa_cmp.iloc[-1])}"
+    periodo = f"{mes(m.pa_mvm.iloc[0])} a {mes(m.pa_mvm.iloc[-1])}"
     novo("Análise do SIASUS para a Gestão de Saúde de Ijuí/RS",
-         ["Trabalho T3 — UNIJUÍ", "Grupo: Matheus Oliveira, Pedro e Erik", f"Período analisado: {periodo}"])
+         ["Trabalho T3 — UNIJUÍ", "Grupo: Matheus Oliveira, Pedro, Erik e Eduardo", f"Período analisado: {periodo}"])
     novo("Problema e solução", [
         "Como transformar dados do SIASUS em informação para a gestão municipal?",
-        "DATASUS (.dbc) → TabWin (.dbf) → CSV → MySQL → Pandas → gráficos",
-        "Tabelas: pars, cadgerrs, cid10, procedimento, cbo, municipio, rl, micro, dimtempo"])
+        "DATASUS (.dbc) → TabWin (.dbf) → CSV → MySQL (dbsia) → VIEW pa_ijui → Pandas → gráficos",
+        "Tabelas: pars, cadgerrs, procedimentos, cbo, cid, tb_municip, tb_micibge, "
+        "rl_municip_micibge, DIMTEMPO"])
     novo("Banco de dados (demonstração)", [
         "LOAD DATA LOCAL INFILE para a carga em lote", "Validação: contagens, campos inválidos e integridade",
         "Consultas: produção mensal, estabelecimentos, procedimentos, origem e CID"])

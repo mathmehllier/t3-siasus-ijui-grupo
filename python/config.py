@@ -7,7 +7,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 BRUTOS = RAIZ / "dados" / "brutos"
 CSV = RAIZ / "dados" / "csv"
 SQL = RAIZ / "sql"
-SAIDA = RAIZ / "saida"
+SAIDA = RAIZ / "saida" / "dbsia"  # resultados do banco dbsia (a análise antiga ficou em saida/)
 TABELAS = SAIDA / "tabelas"
 GRAFICOS = SAIDA / "graficos"
 
@@ -16,7 +16,7 @@ IJUI = "431020"  # código IBGE (6 dígitos)
 DB_HOST = os.getenv("DB_HOST", "localhost")
 DB_PORT = int(os.getenv("DB_PORT", "3306"))
 DB_USER = os.getenv("DB_USER", "root")
-DB_NAME = "siasus"  # mesmo nome usado em sql/01_criar_banco.sql
+DB_NAME = os.getenv("DB_NAME", "dbsia")  # banco no padrão do professor (python/04_criar_dbsia.py)
 _senha = os.getenv("DB_PASSWORD")
 
 
